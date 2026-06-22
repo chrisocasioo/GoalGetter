@@ -4,10 +4,11 @@ import { plans, steps, usageTracking, users } from "@workspace/db";
 import { GeneratePlanBody } from "@workspace/api-zod";
 import { openai } from "@workspace/integrations-openai-ai-server";
 import { eq } from "drizzle-orm";
+import { FREE_PLAN_LIMIT, getOrCreateUsageRecord } from "../lib/usageLimits";
 
 const router: IRouter = Router();
 
-const FREE_PLAN_LIMIT = 3;
+const OPENAI_MODEL = process.env.OPENAI_MODEL ?? "gpt-5.4";
 
 interface StepData {
   text: string;
@@ -17,35 +18,6 @@ interface StepData {
 interface PlanData {
   title: string;
   steps: StepData[];
-}
-
-async function getOrCreateUsageRecord(
-  userId: number | null,
-  guestSessionId: string | null
-) {
-  if (userId !== null) {
-    const existing = await db.query.usageTracking.findFirst({
-      where: eq(usageTracking.userId, userId),
-    });
-    if (existing) return existing;
-    const [created] = await db
-      .insert(usageTracking)
-      .values({ userId, planCount: 0 })
-      .returning();
-    return created;
-  }
-  if (guestSessionId) {
-    const existing = await db.query.usageTracking.findFirst({
-      where: eq(usageTracking.guestSessionId, guestSessionId),
-    });
-    if (existing) return existing;
-    const [created] = await db
-      .insert(usageTracking)
-      .values({ guestSessionId, planCount: 0 })
-      .returning();
-    return created;
-  }
-  return null;
 }
 
 async function insertStepsRecursive(
@@ -125,9 +97,15 @@ router.post("/goals", async (req: Request, res, next: NextFunction) => {
       }
     }
 
-    const prompt = `You are a goal achievement expert. Break down the following goal into clear, actionable steps.
-
-Goal: "${goal}"
+    // User input is sent as the user role message (separate from system instructions)
+    // to prevent prompt injection from influencing the instruction set.
+    const response = await openai.chat.completions.create({
+      model: OPENAI_MODEL,
+      max_completion_tokens: 4096,
+      messages: [
+        {
+          role: "system",
+          content: `You are a goal achievement expert. Break down the user's goal into clear, actionable steps.
 
 Return a JSON object with this exact structure:
 {
@@ -144,12 +122,10 @@ Requirements:
 - Each step should be specific and actionable
 - Steps should be in logical order
 - Do not nest steps — return flat top-level steps only
-- Return ONLY the JSON object, no markdown, no explanation`;
-
-    const response = await openai.chat.completions.create({
-      model: "gpt-5.4",
-      max_completion_tokens: 4096,
-      messages: [{ role: "user", content: prompt }],
+- Return ONLY the JSON object, no markdown, no explanation`,
+        },
+        { role: "user", content: goal },
+      ],
       response_format: { type: "json_object" },
     });
 

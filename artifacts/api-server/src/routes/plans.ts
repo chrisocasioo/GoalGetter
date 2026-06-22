@@ -39,9 +39,14 @@ router.get("/plans", requireAuth, async (req: Request, res, next: NextFunction) 
       return;
     }
 
+    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
+
     const userPlans = await db.query.plans.findMany({
       where: eq(plans.userId, userId),
       orderBy: (p, { desc }) => [desc(p.createdAt)],
+      limit,
+      offset,
     });
 
     res.json(userPlans);

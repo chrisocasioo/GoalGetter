@@ -9,6 +9,8 @@ import { requireAuth } from "../middlewares/auth";
 
 const router: IRouter = Router();
 
+const OPENAI_MODEL = process.env.OPENAI_MODEL ?? "gpt-5.4";
+
 interface StepData {
   text: string;
 }
@@ -53,7 +55,6 @@ router.post("/steps/:id/expand", requireAuth, async (req: Request, res, next: Ne
     if (!result) return;
 
     const { step, plan } = result;
-    const goalContext = plan.goal;
 
     const existingChildren = await db.query.steps.findMany({
       where: eq(steps.parentStepId, step.id),
@@ -71,10 +72,15 @@ router.post("/steps/:id/expand", requireAuth, async (req: Request, res, next: Ne
       return;
     }
 
-    const prompt = `You are a goal achievement expert. Break down the following step into smaller, more specific sub-steps.
-
-Overall goal: "${goalContext}"
-Step to break down: "${step.text}"
+    // User input is sent as the user role message (separate from system instructions)
+    // to prevent prompt injection from influencing the instruction set.
+    const response = await openai.chat.completions.create({
+      model: OPENAI_MODEL,
+      max_completion_tokens: 2048,
+      messages: [
+        {
+          role: "system",
+          content: `You are a goal achievement expert. Break down the given step into smaller, more specific sub-steps.
 
 Return a JSON object with this exact structure:
 {
@@ -89,12 +95,13 @@ Requirements:
 - Provide 3-6 sub-steps
 - Each sub-step should be more specific than the parent step
 - Sub-steps should be in logical order
-- Return ONLY the JSON object, no markdown, no explanation`;
-
-    const response = await openai.chat.completions.create({
-      model: "gpt-5.4",
-      max_completion_tokens: 2048,
-      messages: [{ role: "user", content: prompt }],
+- Return ONLY the JSON object, no markdown, no explanation`,
+        },
+        {
+          role: "user",
+          content: `Overall goal: ${plan.goal}\nStep to break down: ${step.text}`,
+        },
+      ],
       response_format: { type: "json_object" },
     });
 
